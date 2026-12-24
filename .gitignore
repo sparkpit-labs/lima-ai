@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.ggml
+data/train/*.jsonl
+data/validation/*.jsonl
+data/eval_heldout/*.jsonl
