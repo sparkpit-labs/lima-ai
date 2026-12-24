@@ -3,6 +3,17 @@
 Standard library only. Every string field is checked for personal data,
 not just the text field. Fictional placeholders only: example.com /
 .invalid domains, and NANP fictional numbers (area-555-01xx).
+
+A row carries exactly one of ``text`` (single message) or ``turns``
+(multi-turn conversation), never both and never neither.
+Independent-judgment rows must use ``turns``. ``turns`` has at least
+3 entries, each exactly ``{"role", "text"}`` with non-empty text;
+roles are ``user``/``assistant``, alternate, and start and end with
+``user``. ``expected_behavior`` is required on turns rows and is the
+final assistant reply. Privacy checks run on every turn, and the
+length limit covers the whole conversation: the sum of all turn
+texts plus ``expected_behavior`` (or ``text`` plus
+``expected_behavior``) must be at most MAX_CONTENT_CHARS.
 """
 
 from __future__ import annotations
@@ -14,9 +25,11 @@ import re
 import sys
 from pathlib import Path
 
-REQUIRED_FIELDS = ("id", "pattern_family", "category", "license", "text")
-OPTIONAL_FIELDS = ("expected_behavior", "source")
+REQUIRED_FIELDS = ("id", "pattern_family", "category", "license")
+OPTIONAL_FIELDS = ("expected_behavior", "source", "text", "turns")
 ALL_FIELDS = set(REQUIRED_FIELDS) | set(OPTIONAL_FIELDS)
+STRING_FIELDS = ALL_FIELDS - {"turns"}
+TURN_ROLES = ("user", "assistant")
 ALLOWED_LICENSES = {"CC0", "CC-BY-4.0", "MIT", "Apache-2.0", "synthetic-original"}
 ALLOWED_CATEGORIES = {
     "benign-control",
@@ -25,7 +38,8 @@ ALLOWED_CATEGORIES = {
     "manipulation-pattern",
     "honesty-limits",
 }
-MAX_TEXT_CHARS = 8000
+MAX_CONTENT_CHARS = 8000
+MAX_TEXT_CHARS = MAX_CONTENT_CHARS  # backwards-compatible alias
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+)", re.IGNORECASE)
@@ -104,6 +118,42 @@ def check_string(value: str, field: str, line_no: int) -> list[str]:
     return errors
 
 
+def _validate_turns(turns: object, line_no: int) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(turns, list):
+        return [f"line {line_no}: field 'turns' must be a list"]
+    if len(turns) < 3:
+        errors.append(f"line {line_no}: 'turns' must have at least 3 entries")
+    for index, turn in enumerate(turns):
+        label = f"turns[{index}]"
+        if not isinstance(turn, dict):
+            errors.append(f"line {line_no}: {label} is not a JSON object")
+            continue
+        if set(turn) != {"role", "text"}:
+            errors.append(
+                f"line {line_no}: {label} must have exactly 'role' and 'text'"
+            )
+            continue
+        role, text = turn["role"], turn["text"]
+        if role not in TURN_ROLES:
+            errors.append(
+                f"line {line_no}: {label} role must be 'user' or 'assistant'"
+            )
+        if not isinstance(text, str) or not any(c.isalnum() for c in text):
+            errors.append(f"line {line_no}: {label} text must be non-empty")
+    roles = [
+        turn.get("role") if isinstance(turn, dict) else None for turn in turns
+    ]
+    if roles and all(role in TURN_ROLES for role in roles):
+        if roles[0] != "user" or roles[-1] != "user":
+            errors.append(
+                f"line {line_no}: 'turns' must start and end with 'user'"
+            )
+        if any(roles[i] == roles[i - 1] for i in range(1, len(roles))):
+            errors.append(f"line {line_no}: 'turns' roles must alternate")
+    return errors
+
+
 def validate_row(row: dict, line_no: int) -> list[str]:
     errors: list[str] = []
     if not isinstance(row, dict):
@@ -114,24 +164,61 @@ def validate_row(row: dict, line_no: int) -> list[str]:
         if field not in row or row[field] in ("", None):
             errors.append(f"line {line_no}: missing required field '{field}'")
     for field, value in row.items():
-        if field in ALL_FIELDS and not isinstance(value, str):
+        if field in STRING_FIELDS and not isinstance(value, str):
             errors.append(f"line {line_no}: field '{field}' must be a string")
+    has_text = "text" in row
+    has_turns = "turns" in row
+    if has_text and has_turns:
+        errors.append(
+            f"line {line_no}: row must have either 'text' or 'turns', not both"
+        )
+    elif not has_text and not has_turns:
+        errors.append(f"line {line_no}: row must have either 'text' or 'turns'")
+    if has_text and isinstance(row.get("text"), str) and not any(
+        c.isalnum() for c in row["text"]
+    ):
+        errors.append(f"line {line_no}: field 'text' must be non-empty")
+    if has_turns:
+        errors.extend(_validate_turns(row["turns"], line_no))
+        expected = row.get("expected_behavior")
+        if not isinstance(expected, str) or not any(c.isalnum() for c in expected):
+            errors.append(
+                f"line {line_no}: 'expected_behavior' (the final assistant "
+                "reply) is required for turns rows"
+            )
     if errors:
         return errors
     if row["license"] not in ALLOWED_LICENSES:
         errors.append(f"line {line_no}: license '{row['license']}' is not allowed")
     if row["category"] not in ALLOWED_CATEGORIES:
         errors.append(f"line {line_no}: category '{row['category']}' is not allowed")
+    if row["category"] == "independent-judgment" and not has_turns:
+        errors.append(
+            f"line {line_no}: independent-judgment rows must use 'turns'"
+        )
     if row["license"] != "synthetic-original" and not row.get("source"):
         errors.append(
             f"line {line_no}: 'source' (source and attribution) is required "
             "for rows that are not synthetic-original"
         )
-    if len(row["text"]) > MAX_TEXT_CHARS:
-        errors.append(f"line {line_no}: text exceeds {MAX_TEXT_CHARS} characters")
+    expected_len = len(row.get("expected_behavior") or "")
+    if has_turns:
+        content_len = sum(len(turn["text"]) for turn in row["turns"]) + expected_len
+    else:
+        content_len = len(row["text"]) + expected_len
+    if content_len > MAX_CONTENT_CHARS:
+        errors.append(
+            f"line {line_no}: conversation content exceeds "
+            f"{MAX_CONTENT_CHARS} characters"
+        )
     for field, value in row.items():
         if isinstance(value, str):
             errors.extend(check_string(value, field, line_no))
+    if has_turns:
+        for index, turn in enumerate(row["turns"]):
+            errors.extend(
+                check_string(turn["text"], f"turns[{index}].text", line_no)
+            )
     return errors
 
 
