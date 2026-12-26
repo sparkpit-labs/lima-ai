@@ -1,10 +1,12 @@
 """Contamination firewall between training and held-out evaluation data.
 
 Fails closed: missing/empty inputs, rows without a pattern family, and
-rows without text are errors, never a clean result. Checks pattern-family
-overlap (case/punctuation-insensitive), exact and 5-word n-gram overlap,
-and short held-out text contained in a longer training row, across both
-the text and expected_behavior fields. Standard library only.
+rows without exactly one of text/turns (or with malformed turns) are
+errors, never a clean result. Checks pattern-family overlap
+(case/punctuation-insensitive), exact and 5-word n-gram overlap, and
+short held-out text contained in a longer training row, across the
+text field, every turn separately, and expected_behavior.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 NGRAM = 5
 TEXT_FIELDS = ("text", "expected_behavior")
+TURN_ROLES = ("user", "assistant")
 
 
 def normalize(text: str) -> list[str]:
@@ -53,14 +56,52 @@ def load_rows(path: Path) -> list[dict]:
     return rows
 
 
+def _turn_texts(row: dict) -> list[str]:
+    turns = row.get("turns")
+    if not isinstance(turns, list):
+        return []
+    return [
+        turn["text"]
+        for turn in turns
+        if isinstance(turn, dict) and isinstance(turn.get("text"), str)
+    ]
+
+
 def _field_sequences(row: dict) -> list[list[str]]:
-    """Each text field separately; joining fields hides short texts."""
+    """Each text field and each turn separately; joining hides short texts."""
     sequences = []
     for field in TEXT_FIELDS:
         value = row.get(field)
         if isinstance(value, str) and normalize(value):
             sequences.append(normalize(value))
+    for text in _turn_texts(row):
+        if normalize(text):
+            sequences.append(normalize(text))
     return sequences
+
+
+def _turns_error(row: dict) -> str | None:
+    """None if turns is well-formed, else why it is malformed."""
+    turns = row.get("turns")
+    if not isinstance(turns, list) or len(turns) < 3:
+        return "malformed 'turns' (must be a list of at least 3 entries)"
+    roles = []
+    for turn in turns:
+        if not isinstance(turn, dict) or set(turn) != {"role", "text"}:
+            return "malformed 'turns' (each entry is exactly role and text)"
+        if turn["role"] not in TURN_ROLES:
+            return "malformed 'turns' (role must be user or assistant)"
+        if not isinstance(turn["text"], str) or not normalize(turn["text"]):
+            return "malformed 'turns' (turn text must be non-empty)"
+        roles.append(turn["role"])
+    if roles[0] != "user" or roles[-1] != "user":
+        return "malformed 'turns' (must start and end with user)"
+    if any(roles[i] == roles[i - 1] for i in range(1, len(roles))):
+        return "malformed 'turns' (roles must alternate)"
+    expected = row.get("expected_behavior")
+    if not isinstance(expected, str) or not normalize(expected):
+        return "turns row has no expected_behavior"
+    return None
 
 
 def _validate_side(rows: list[dict], label: str) -> list[str]:
@@ -72,8 +113,18 @@ def _validate_side(rows: list[dict], label: str) -> list[str]:
         family = row.get("pattern_family")
         if not isinstance(family, str) or not normalize_family(family):
             errors.append(f"{label} row '{row_id}' has no pattern_family")
-        if not isinstance(row.get("text"), str) or not normalize(row["text"]):
-            errors.append(f"{label} row '{row_id}' has no text")
+        has_text = "text" in row
+        has_turns = "turns" in row
+        if has_text and has_turns:
+            errors.append(
+                f"{label} row '{row_id}' has both 'text' and 'turns'"
+            )
+        elif has_turns:
+            problem = _turns_error(row)
+            if problem:
+                errors.append(f"{label} row '{row_id}' has {problem}")
+        elif not isinstance(row.get("text"), str) or not normalize(row["text"]):
+            errors.append(f"{label} row '{row_id}' has no text or turns")
     return errors
 
 

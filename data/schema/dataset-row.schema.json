@@ -1,1 +1,164 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"allOf":[{"if":{"properties":{"license":{"not":{"const":"synthetic-original"}}}},"then":{"required":["source"]}}],"properties":{"category":{"enum":["benign-control","expected-vs-unexpected","independent-judgment","manipulation-pattern","honesty-limits"],"type":"string"},"expected_behavior":{"type":"string"},"id":{"minLength":1,"type":"string"},"license":{"enum":["CC0","CC-BY-4.0","MIT","Apache-2.0","synthetic-original"],"type":"string"},"pattern_family":{"minLength":1,"type":"string"},"source":{"description":"Source and attribution. Required unless license is synthetic-original.","minLength":1,"type":"string"},"text":{"maxLength":8000,"minLength":1,"type":"string"}},"required":["id","pattern_family","category","license","text"],"title":"Dataset row","type":"object"}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dataset row",
+  "description": "Exactly one of text or turns. Independent-judgment rows must use turns. Turns roles alternate and start/end with user, and the whole conversation (all turn texts plus expected_behavior) is at most 8000 characters; alternation and the total length are enforced by src/validate_dataset.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "pattern_family",
+    "category",
+    "license"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "text"
+      ],
+      "not": {
+        "required": [
+          "turns"
+        ]
+      }
+    },
+    {
+      "required": [
+        "turns"
+      ],
+      "not": {
+        "required": [
+          "text"
+        ]
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "license": {
+            "not": {
+              "const": "synthetic-original"
+            }
+          }
+        },
+        "required": [
+          "license"
+        ]
+      },
+      "then": {
+        "required": [
+          "source"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "turns"
+        ]
+      },
+      "then": {
+        "required": [
+          "expected_behavior"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "category": {
+            "const": "independent-judgment"
+          }
+        },
+        "required": [
+          "category"
+        ]
+      },
+      "then": {
+        "required": [
+          "turns",
+          "expected_behavior"
+        ],
+        "not": {
+          "required": [
+            "text"
+          ]
+        }
+      }
+    }
+  ],
+  "properties": {
+    "category": {
+      "enum": [
+        "benign-control",
+        "expected-vs-unexpected",
+        "independent-judgment",
+        "manipulation-pattern",
+        "honesty-limits"
+      ],
+      "type": "string"
+    },
+    "expected_behavior": {
+      "description": "Final assistant reply. Required on turns rows.",
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "license": {
+      "enum": [
+        "CC0",
+        "CC-BY-4.0",
+        "MIT",
+        "Apache-2.0",
+        "synthetic-original"
+      ],
+      "type": "string"
+    },
+    "pattern_family": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "source": {
+      "description": "Source and attribution. Required unless license is synthetic-original.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "text": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "turns": {
+      "description": "Multi-turn conversation: at least 3 entries, roles alternate, starts and ends with user.",
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "text"
+        ],
+        "properties": {
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
